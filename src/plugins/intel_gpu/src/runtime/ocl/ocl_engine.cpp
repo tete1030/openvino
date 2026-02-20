@@ -193,7 +193,12 @@ memory::ptr ocl_engine::create_subbuffer(const memory& memory, const layout& new
         } else {
             auto buffer = reinterpret_cast<const ocl::gpu_buffer&>(memory).get_buffer();
             cl_buffer_region sub_buffer_region = { byte_offset, new_layout.get_linear_size() };
-            auto sub_buffer = buffer.createSubBuffer({}, CL_BUFFER_CREATE_TYPE_REGION, &sub_buffer_region);
+            auto parent_flags = buffer.getInfo<CL_MEM_FLAGS>();
+            auto sub_flags = parent_flags & (CL_MEM_READ_WRITE | CL_MEM_WRITE_ONLY | CL_MEM_READ_ONLY |
+                                              CL_MEM_HOST_WRITE_ONLY | CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS);
+            if ((sub_flags & (CL_MEM_READ_WRITE | CL_MEM_WRITE_ONLY | CL_MEM_READ_ONLY)) == 0)
+                sub_flags |= CL_MEM_READ_WRITE;
+            auto sub_buffer = buffer.createSubBuffer(sub_flags, CL_BUFFER_CREATE_TYPE_REGION, &sub_buffer_region);
 
             return std::make_shared<ocl::gpu_buffer>(this,
                                      new_layout,
