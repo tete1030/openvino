@@ -32,7 +32,13 @@ KERNEL (mvn_gpu_bfyx_opt)(
     float my_sum = 0;
     float tmp;
 
+    // SLM_SIZE is the compile-time local scratch size from JIT.
+    // If absent in a specific path, keep a conservative compile-time fallback (avoid VLA with LWS).
+#if defined(SLM_SIZE)
     __local float lg_storage[SLM_SIZE];
+#else
+    __local float lg_storage[1024];
+#endif
 
     //each WI reads items_num consecutive items from batch*feature
     for (uint i=0; i<iters_num; ++i)
