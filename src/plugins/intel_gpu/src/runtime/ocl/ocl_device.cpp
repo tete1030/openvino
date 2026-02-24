@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <string>
 #include <cassert>
+#include <cctype>
 #include <time.h>
 #include <limits>
 #include <chrono>
@@ -50,6 +51,10 @@ namespace cldnn {
 namespace ocl {
 
 namespace {
+
+#ifndef CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT
+#define CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT 0x1068
+#endif
 
 #ifdef ENABLE_ONEDNN_FOR_GPU
 gpu_arch convert_ngen_arch(ngen::HW gpu_arch) {
@@ -198,6 +203,74 @@ bool get_imad_support(const cl::Device& device) {
     return false;
 }
 
+bool parse_opencl_version(const std::string& version_string, int32_t& major, int32_t& minor) {
+    auto dot_pos = version_string.find('.');
+    if (dot_pos == std::string::npos)
+        return false;
+
+    auto major_begin = dot_pos;
+    while (major_begin > 0 && std::isdigit(static_cast<unsigned char>(version_string[major_begin - 1]))) {
+        --major_begin;
+    }
+
+    auto minor_end = dot_pos + 1;
+    while (minor_end < version_string.size() && std::isdigit(static_cast<unsigned char>(version_string[minor_end]))) {
+        ++minor_end;
+    }
+
+    if (major_begin == dot_pos || minor_end == dot_pos + 1)
+        return false;
+
+    major = std::stoi(version_string.substr(major_begin, dot_pos - major_begin));
+    minor = std::stoi(version_string.substr(dot_pos + 1, minor_end - (dot_pos + 1)));
+    return true;
+}
+
+int32_t get_opencl_c_major_version(const cl::Device& device) {
+    int32_t major = -1;
+    int32_t minor = -1;
+
+    try {
+        const auto opencl_c_version = device.getInfo<CL_DEVICE_OPENCL_C_VERSION>();
+        if (parse_opencl_version(opencl_c_version, major, minor))
+            return major;
+    } catch (const cl::Error&) {
+    }
+
+    try {
+        const auto opencl_version = device.getInfo<CL_DEVICE_VERSION>();
+        if (parse_opencl_version(opencl_version, major, minor))
+            return major;
+    } catch (const cl::Error&) {
+    }
+
+    return -1;
+}
+
+bool detect_work_group_collective_support(const cl::Device& device) {
+    cl_bool support = CL_FALSE;
+    const auto status = clGetDeviceInfo(device.get(),
+                                        static_cast<cl_device_info>(CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT),
+                                        sizeof(cl_bool),
+                                        &support,
+                                        nullptr);
+    if (status == CL_SUCCESS)
+        return support == CL_TRUE;
+
+    const auto opencl_c_major = get_opencl_c_major_version(device);
+    if (opencl_c_major >= 3)
+        return false;
+
+    if (opencl_c_major >= 2)
+        return true;
+
+#if CL_HPP_TARGET_OPENCL_VERSION >= 200
+    return true;
+#else
+    return false;
+#endif
+}
+
 device_info init_device_info(const cl::Device& device, const cl::Context& context) {
     device_info info = {};
     info.vendor_id = static_cast<uint32_t>(device.getInfo<CL_DEVICE_VENDOR_ID>());
@@ -254,17 +327,7 @@ device_info init_device_info(const cl::Device& device, const cl::Context& contex
 
     info.supports_queue_families = extensions.find("cl_intel_command_queue_families ") != std::string::npos;
 
-#if CL_HPP_TARGET_OPENCL_VERSION >= 300
-    // refer: https://registry.khronos.org/OpenCL/specs/3.0-unified/html/OpenCL_C.html#optional-functionality
-    // These flags are supported from OPENCL_300: CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT, CL_DEVICE_OPENCL_C_FEATURES
-    // OpenCL C3.0: work_group_<ops> are optional. It should be checked 'work group collective functions' are supported in OpenCL C 3.0.
-    info.supports_work_group_collective_functions = device.getInfo<CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT>();
-#elif CL_HPP_TARGET_OPENCL_VERSION >= 200
-    // OpenCL C2.0: work_group_<ops> are mandetory.
-    info.supports_work_group_collective_functions = true;
-#else
-    info.supports_work_group_collective_functions = false;
-#endif
+    info.supports_work_group_collective_functions = detect_work_group_collective_support(device);
 
     if (info.supports_intel_required_subgroup_size) {
         info.supported_simd_sizes = device.getInfo<CL_DEVICE_SUB_GROUP_SIZES_INTEL>();
